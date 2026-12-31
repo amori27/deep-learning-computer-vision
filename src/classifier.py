@@ -1,162 +1,133 @@
-"""Image Classification Module.
+"""Image classification with torchvision models pre-trained on ImageNet."""
 
-This module provides image classification using pre-trained
-CNN models including ResNet, VGG, and EfficientNet.
-"""
+from collections.abc import Callable
+from typing import Any
 
 import torch
 import torchvision
 from PIL import Image
 from torchvision import transforms
 
+MODELS: dict[str, tuple[Callable[..., torch.nn.Module], Any]] = {
+    "resnet50": (
+        torchvision.models.resnet50,
+        torchvision.models.ResNet50_Weights.DEFAULT,
+    ),
+    "vgg16": (torchvision.models.vgg16, torchvision.models.VGG16_Weights.DEFAULT),
+    "efficientnet": (
+        torchvision.models.efficientnet_b0,
+        torchvision.models.EfficientNet_B0_Weights.DEFAULT,
+    ),
+}
+
+
+def _model_spec(model_name: str) -> tuple[Callable[..., torch.nn.Module], Any]:
+    if model_name not in MODELS:
+        raise ValueError(
+            f"Unknown model '{model_name}'. Choose from: {', '.join(MODELS)}"
+        )
+    return MODELS[model_name]
+
+
+def _build_model(model_name: str, pretrained: bool) -> torch.nn.Module:
+    builder, weights = _model_spec(model_name)
+    return builder(weights=weights if pretrained else None)
+
+
+IMAGENET_TRANSFORM = transforms.Compose(
+    [
+        transforms.Resize(256),
+        transforms.CenterCrop(224),
+        transforms.ToTensor(),
+        transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
+    ]
+)
+
+
+def load_image_tensor(image_path: str) -> torch.Tensor:
+    """Load an image and return a normalized 1x3x224x224 tensor."""
+    image = Image.open(image_path).convert("RGB")
+    tensor: torch.Tensor = IMAGENET_TRANSFORM(image)
+    return tensor.unsqueeze(0)
+
 
 class ImageClassifier:
-    """Handles image classification with pre-trained models."""
+    """Classifies images with ResNet-50, VGG-16 or EfficientNet-B0."""
 
-    def __init__(self, model_name: str = "resnet50"):
-        """Initialize the ImageClassifier.
+    def __init__(self, model_name: str = "resnet50", pretrained: bool = True):
+        """Initialize the classifier.
 
         Args:
-            model_name: Name of the model (resnet50, vgg16, efficientnet).
+            model_name: One of ``resnet50``, ``vgg16`` or ``efficientnet``.
+            pretrained: Load ImageNet weights (downloaded on first use).
         """
+        _, weights = _model_spec(model_name)
         self.model_name = model_name
+        self.pretrained = pretrained
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.model: torch.nn.Module | None = None
-        self.class_names = self._load_class_names()
-        self.transform = self._get_transform()
-
-    def _load_class_names(self) -> list[str]:
-        """Load ImageNet class names.
-
-        Returns:
-            List of 1000 ImageNet class names.
-        """
-        return [f"class_{i}" for i in range(1000)]
-
-    def _get_transform(self) -> transforms.Compose:
-        """Get image transformation pipeline.
-
-        Returns:
-            Transform compose object.
-        """
-        return transforms.Compose(
-            [
-                transforms.Resize(256),
-                transforms.CenterCrop(224),
-                transforms.ToTensor(),
-                transforms.Normalize(
-                    mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]
-                ),
-            ]
-        )
+        self.class_names: list[str] = list(weights.meta["categories"])
 
     def load_model(self) -> None:
-        """Load the pre-trained model."""
-        if self.model_name == "resnet50":
-            model = torchvision.models.resnet50(pretrained=True)
-        elif self.model_name == "vgg16":
-            model = torchvision.models.vgg16(pretrained=True)
-        elif self.model_name == "efficientnet":
-            model = torchvision.models.efficientnet_b0(pretrained=True)
-        else:
-            model = torchvision.models.resnet50(pretrained=True)
-
+        """Build the network and move it to the selected device."""
+        model = _build_model(self.model_name, self.pretrained)
         self.model = model.to(self.device)
         self.model.eval()
 
     def preprocess_image(self, image_path: str) -> torch.Tensor:
-        """Preprocess an image for classification.
-
-        Args:
-            image_path: Path to image file.
-
-        Returns:
-            Preprocessed tensor.
-        """
-        image = Image.open(image_path).convert("RGB")
-        tensor = self.transform(image)
-        return tensor.unsqueeze(0)
+        """Load and normalize an image for the network."""
+        return load_image_tensor(image_path)
 
     def predict(self, image_path: str, top_k: int = 5) -> list[tuple[str, float]]:
-        """Predict class probabilities for an image.
-
-        Args:
-            image_path: Path to image.
-            top_k: Number of top predictions.
-
-        Returns:
-            List of (class_name, probability) tuples.
-        """
+        """Return the ``top_k`` (label, probability) pairs for an image."""
         if self.model is None:
             self.load_model()
         assert self.model is not None
 
-        image_tensor = self.preprocess_image(image_path)
-        image_tensor = image_tensor.to(self.device)
-
+        image_tensor = self.preprocess_image(image_path).to(self.device)
         with torch.no_grad():
             outputs = self.model(image_tensor)
             probabilities = torch.nn.functional.softmax(outputs[0], dim=0)
 
         top_probs, top_indices = torch.topk(probabilities, top_k)
+        return [
+            (self.class_names[int(idx)], float(prob))
+            for prob, idx in zip(top_probs, top_indices, strict=True)
+        ]
 
-        results = []
-        for prob, idx in zip(top_probs, top_indices):
-            results.append((self.class_names[idx.item()], prob.item()))
-
-        return results
-
-    def classify_batch(self, image_paths: list[str]) -> list[list[tuple[str, float]]]:
-        """Classify multiple images.
-
-        Args:
-            image_paths: List of image paths.
-
-        Returns:
-            List of predictions for each image.
-        """
-        return [self.predict(path) for path in image_paths]
+    def classify_batch(
+        self, image_paths: list[str], top_k: int = 5
+    ) -> list[list[tuple[str, float]]]:
+        """Classify several images."""
+        return [self.predict(path, top_k) for path in image_paths]
 
 
 class FeatureExtractor:
-    """Extract features from images using pre-trained models."""
+    """Extracts the penultimate-layer embedding of a ResNet-50."""
 
-    def __init__(self, model_name: str = "resnet50"):
-        """Initialize FeatureExtractor.
-
-        Args:
-            model_name: Model name for feature extraction.
-        """
+    def __init__(self, model_name: str = "resnet50", pretrained: bool = True):
+        if model_name != "resnet50":
+            raise ValueError("FeatureExtractor currently supports only 'resnet50'")
         self.model_name = model_name
+        self.pretrained = pretrained
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.model: torch.nn.Module | None = None
 
     def load_model(self) -> None:
-        """Load model and remove classification head."""
-        if self.model_name == "resnet50":
-            model = torchvision.models.resnet50(pretrained=True)
-            model.fc = torch.nn.Identity()
+        """Build the backbone with the classification head removed."""
+        model = _build_model(self.model_name, self.pretrained)
+        model.fc = torch.nn.Identity()  # type: ignore[assignment]
         self.model = model.to(self.device)
         self.model.eval()
 
     def extract(self, image_path: str) -> list[float]:
-        """Extract features from an image.
-
-        Args:
-            image_path: Path to image.
-
-        Returns:
-            Feature vector.
-        """
+        """Return the 2048-dimensional feature vector of an image."""
         if self.model is None:
             self.load_model()
         assert self.model is not None
 
-        classifier = ImageClassifier(self.model_name)
-        image_tensor = classifier.preprocess_image(image_path)
-        image_tensor = image_tensor.to(self.device)
-
+        image_tensor = load_image_tensor(image_path).to(self.device)
         with torch.no_grad():
             features = self.model(image_tensor)
-
-        return features.cpu().numpy()[0].tolist()
+        result: list[float] = features.cpu().numpy()[0].tolist()
+        return result
