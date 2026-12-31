@@ -1,21 +1,37 @@
 # Deep Learning & Computer Vision
 
-Image classification (ResNet, custom CNNs) and object detection (YOLOv8, Faster R-CNN) with transfer learning, implemented in PyTorch and TensorFlow.
+Image classification (ResNet-50, VGG-16, EfficientNet-B0) and object detection
+(Faster R-CNN) built on PyTorch/torchvision with pre-trained weights.
 
-> **Before you install:** this project depends on both PyTorch and TensorFlow, and a default `pip install -r requirements.txt` can end up fetching gigabytes of CUDA libraries. On a CPU-only machine, install the CPU wheels first: `pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu`, then install the rest of `requirements.txt`. The included tests are simple smoke tests and mock the heavy parts, so `uv run --with pytest pytest tests/ -q` verifies the repository in seconds without downloading any of the DL stack.
+## Install
+
+On a CPU-only machine install the CPU wheels first to avoid downloading CUDA:
+
+```bash
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+pip install -r requirements.txt
+pytest tests/ -q
+```
+
+Pre-trained weights are downloaded by torchvision the first time a model is
+loaded. The tests use randomly initialized models and need no downloads.
 
 ## Usage
 
 ```python
 from src.classifier import ImageClassifier
+
 classifier = ImageClassifier(model_name="resnet50")
-prediction = classifier.predict("image.jpg")
+print(classifier.predict("image.jpg", top_k=3))   # [("tabby", 0.71), ...]
 ```
 
 ```python
-from src.detector import ObjectDetector
-detector = ObjectDetector(model="yolov8")
-boxes = detector.detect("scene.jpg")
+import cv2
+from src.detector import ObjectDetector, draw_detections
+
+detector = ObjectDetector()
+detections = detector.detect("scene.jpg", confidence_threshold=0.6)
+cv2.imwrite("scene_boxes.jpg", draw_detections("scene.jpg", detections))
 ```
 
 ## License
